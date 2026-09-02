@@ -30,7 +30,6 @@ if "last_scraped_time" not in st.session_state:
 def same_tab_redirect_button(
     label: str, url: str = "https://gemini.google.com/"
 ) -> None:
-    """Renders a custom HTML button that attempts to navigate in the same browser window/tab."""
     st.markdown(
         f"""
         <a href="{url}" target="_top" style="text-decoration:none;">
@@ -55,7 +54,6 @@ def same_tab_redirect_button(
 
 
 def render_clipboard_copy_component(text_to_copy: str) -> None:
-    """Renders an optional lightweight JavaScript clipboard copy button."""
     escaped_text = (
         text_to_copy.replace("\\", "\\\\")
         .replace("`", "\\`")
@@ -104,7 +102,6 @@ def render_clipboard_copy_component(text_to_copy: str) -> None:
 
 
 def get_ipo_name_column(df: pd.DataFrame) -> Optional[str]:
-    """Identifies the IPO name column across different possible variations."""
     if df.empty:
         return None
     for col in df.columns:
@@ -115,7 +112,6 @@ def get_ipo_name_column(df: pd.DataFrame) -> Optional[str]:
 
 
 def format_ipo_rows_for_prompt(df: pd.DataFrame) -> str:
-    """Formats DataFrame rows into a clean, markdown-style structured text block for prompts."""
     if df.empty:
         return "No specific IPO data available. Please evaluate the user-specified IPOs based on latest public filings."
 
@@ -127,6 +123,8 @@ def format_ipo_rows_for_prompt(df: pd.DataFrame) -> str:
         issue_price = row.get("Issue Price", "TBA")
         gmp = row.get("GMP", "N/A")
         gmp_pct = row.get("GMP Percentage", "N/A")
+        qib = row.get("QIB (x)", "N/A")
+        retail = row.get("Retail (x)", "N/A")
         subscription = row.get("Subscription", "N/A")
         open_date = row.get("Open Date", "TBA")
         close_date = row.get("Close Date", "TBA")
@@ -153,7 +151,7 @@ def format_ipo_rows_for_prompt(df: pd.DataFrame) -> str:
             f"- **{name}**\n"
             f"  - Issue Price: {price_str}\n"
             f"  - Current GMP: {gmp_str} ({gmp_pct_str})\n"
-            f"  - Subscription Status: {subscription}\n"
+            f"  - Demand: Total Subs {subscription} | QIB: {qib} | Retail: {retail}\n"
             f"  - Timeline: Open: {open_date} | Close: {close_date} | Expected Listing: {listing_date}\n"
             f"  - GMP Last Updated: {updated_on}"
         )
@@ -163,7 +161,6 @@ def format_ipo_rows_for_prompt(df: pd.DataFrame) -> str:
 
 
 def build_shortlist_prompt(df: pd.DataFrame, threshold: float) -> str:
-    """Prompt 1: Mainboard IPO Shortlist Prompt."""
     formatted_data = format_ipo_rows_for_prompt(df)
     return f"""Act as an IPO research analyst. Use the latest publicly available information from reliable sources such as company RHP/DRHP, stock exchange filings, registrar updates, financial news, and credible IPO tracking websites.
 
@@ -176,7 +173,7 @@ Please analyze these IPOs and create a ranked shortlist for short-term listing g
 Analyze:
 1. GMP percentage
 2. Issue price
-3. Subscription status
+3. Total, QIB, and Retail Subscription demand
 4. Business model
 5. Industry
 6. Listing expectations
@@ -193,7 +190,6 @@ Important:
 
 
 def build_fundamental_prompt(df: pd.DataFrame, threshold: float) -> str:
-    """Prompt 2: Detailed IPO Fundamental Analysis Prompt."""
     formatted_data = format_ipo_rows_for_prompt(df)
     return f"""Act as a fundamental IPO research analyst. Use the latest publicly available information from reliable sources including RHP/DRHP, stock exchange filings, company website, financial media, and IPO tracking platforms.
 
@@ -231,7 +227,6 @@ Important:
 
 
 def build_red_flag_prompt(df: pd.DataFrame, threshold: float) -> str:
-    """Prompt 3: IPO Red Flag Check Prompt."""
     formatted_data = format_ipo_rows_for_prompt(df)
     return f"""Act as a cautious IPO risk analyst. Use the latest public information and check red flags for the following Mainboard IPOs:
 
@@ -244,7 +239,7 @@ Check the following risk areas:
 3. Falling EBITDA margin
 4. Weak profitability
 5. High debt
-6. Low or weak subscription demand
+6. Low or weak QIB/Retail subscription demand
 7. Aggressive IPO pricing
 8. Promoter/legal issues
 9. Related party transactions
@@ -268,7 +263,6 @@ def build_custom_prompt(
     custom_question: str,
     threshold: float,
 ) -> str:
-    """Prompt 4: Custom Question Prompt."""
     formatted_data = format_ipo_rows_for_prompt(df)
     question = (
         custom_question.strip()
@@ -331,7 +325,7 @@ with tab1:
 
     if run_screener:
         with st.spinner(
-            "Firing up headless browser to bypass protections. This may take 5-10 seconds..."
+            "Firing up headless browser and matching subscription data. This may take 10-15 seconds..."
         ):
             try:
                 raw_df = get_ipo_data()
@@ -348,7 +342,6 @@ with tab1:
             except Exception as e:
                 st.error(f"⚠️ **Unexpected Error:** {str(e)}")
 
-    # Process and show data from session state
     if not st.session_state["raw_df"].empty:
         raw_df = st.session_state["raw_df"]
         filtered_df = filter_ipos(raw_df, threshold_input)
@@ -358,7 +351,6 @@ with tab1:
                 f"🕒 Last updated: {st.session_state['last_scraped_time'].strftime('%d %b %Y, %I:%M:%S %p')}"
             )
 
-        # Metrics Calculation
         total_found = len(raw_df)
         total_above_threshold = len(filtered_df)
         highest_gmp = (
@@ -367,7 +359,6 @@ with tab1:
             else "N/A"
         )
 
-        # Summary Cards
         st.markdown("### 📊 Summary Metrics")
         m_col1, m_col2, m_col3 = st.columns(3)
         m_col1.metric("Total Mainboard IPOs Found", total_found)
@@ -376,7 +367,6 @@ with tab1:
         )
         m_col3.metric("Highest GMP %", highest_gmp)
 
-        # Results Table
         st.markdown(f"### 📋 Top Mainboard IPOs (> {threshold_input}%)")
 
         if filtered_df.empty:
@@ -427,7 +417,6 @@ with tab2:
         "paste the generated prompt, and let Gemini analyze live RHP filings and market data."
     )
 
-    # Resolve active dataframe
     active_df = (
         st.session_state["raw_df"]
         if not st.session_state["raw_df"].empty
@@ -441,7 +430,6 @@ with tab2:
 
     ipo_name_col = get_ipo_name_column(filtered_active_df)
 
-    # 1. IPO Selection Logic
     st.subheader("1️⃣ Select IPOs for Research")
 
     available_ipos = []
@@ -472,7 +460,6 @@ with tab2:
         help="Use this to evaluate upcoming IPOs not present in the current screener list.",
     )
 
-    # Filter dataframe to user selection
     if not filtered_active_df.empty and ipo_name_col and selected_ipos:
         prompt_df = filtered_active_df[
             filtered_active_df[ipo_name_col].isin(selected_ipos)
@@ -480,7 +467,6 @@ with tab2:
     else:
         prompt_df = pd.DataFrame()
 
-    # Append manual IPO rows if provided
     if manual_ipos.strip():
         extra_names = [
             name.strip()
@@ -493,6 +479,8 @@ with tab2:
                 "Issue Price": "Refer latest RHP",
                 "GMP": "Refer grey market",
                 "GMP Percentage": "N/A",
+                "QIB (x)": "N/A",
+                "Retail (x)": "N/A",
                 "Subscription": "Refer exchange updates",
                 "Open Date": "TBA",
                 "Close Date": "TBA",
@@ -510,7 +498,6 @@ with tab2:
 
     st.markdown("---")
 
-    # 2. Prompt Type Selection
     st.subheader("2️⃣ Choose Analysis Type")
     prompt_type = st.radio(
         "Select the prompt template to generate:",
@@ -531,7 +518,6 @@ with tab2:
             height=100,
         )
 
-    # 3. Generate Prompt Content
     if prompt_type == "Mainboard IPO Shortlist":
         generated_prompt = build_shortlist_prompt(prompt_df, threshold_input)
     elif prompt_type == "Detailed Fundamental Analysis":
@@ -545,7 +531,6 @@ with tab2:
 
     st.markdown("---")
 
-    # 4. Prompt Display & Clipboard Actions
     st.subheader("3️⃣ Generated Gemini Prompt")
     st.text_area(
         "Copy this prompt directly into Google Gemini:",
@@ -554,7 +539,6 @@ with tab2:
         help="Click inside the box and press Ctrl+A, Ctrl+C (or Cmd+A, Cmd+C) to copy.",
     )
 
-    # Copy Button + Download Button in columns
     action_col1, action_col2 = st.columns([1, 1])
     with action_col1:
         render_clipboard_copy_component(generated_prompt)
@@ -569,7 +553,6 @@ with tab2:
 
     st.markdown("---")
 
-    # 5. Redirect Section
     st.subheader("4️⃣ Open Google Gemini")
     st.caption(
         "⚠️ *Note: Same-tab redirection depends on your browser and host iframe policies. If the primary button does not open in the same tab, use the new-tab fallback button.*"
@@ -635,274 +618,3 @@ with tab3:
        - Gemini will fetch the latest RHP filings, live financial news, and peer valuations directly.
     """
     )
-
-
-
-
-
-# import os
-# import datetime
-# import streamlit as st
-# import pandas as pd
-
-# # Import scraping and filtering functions from scrapper.py
-# from scraper import get_ipo_data, filter_ipos
-
-# # Optional: Google GenAI SDK for direct in-app generation
-# try:
-#     from google import genai
-#     GENAI_AVAILABLE = True
-# except ImportError:
-#     try:
-#         import google.generativeai as genai_legacy
-#         GENAI_AVAILABLE = "legacy"
-#     except ImportError:
-#         GENAI_AVAILABLE = False
-
-# # --- PAGE CONFIGURATION ---
-# st.set_page_config(
-#     page_title="Mainboard IPO GMP Tracker & Analyst",
-#     page_icon="📈",
-#     layout="wide"
-# )
-
-# # --- CACHED SCRAPER FUNCTION ---
-# @st.cache_data(ttl=600, show_spinner=False)
-# def load_scraped_data():
-#     """Scrapes and caches IPO data for 10 minutes to prevent rate limiting."""
-#     return get_ipo_data()
-
-
-# def generate_gemini_prompt(df: pd.DataFrame) -> str:
-#     """Formats the filtered IPO dataframe into a structured analyst prompt."""
-#     if df.empty:
-#         return "No currently open Mainboard IPOs found for today."
-
-#     ipo_list_str = ""
-#     for _, row in df.iterrows():
-#         ipo_list_str += (
-#             f"- **{row['IPO Name']}**\n"
-#             f"  - Issue Price: ₹{row['Issue Price']:.2f}\n"
-#             f"  - Current GMP: ₹{row['GMP']:.2f} ({row['GMP Percentage']:.2f}%)\n"
-#             f"  - Subscription Status: {row['Subscription']}\n"
-#             f"  - Timeline: Open: {row['Open Date']} | Close: {row['Close Date']} | Expected Listing: {row['Listing Date']}\n"
-#             f"  - GMP Last Updated: {row['Updated On']}\n\n"
-#         )
-
-#     prompt = f"""Act as an IPO research analyst. Use the latest publicly available information from reliable sources such as company RHP/DRHP, stock exchange filings, registrar updates, and financial news.
-
-# I have screened the following Mainboard IPOs currently OPEN as of today ({datetime.date.today().strftime('%d-%b-%Y')}):
-
-# {ipo_list_str.strip()}
-
-# Please analyze these open IPOs and create a ranked shortlist for short-term listing gain potential.
-
-# Analyze:
-# 1. GMP percentage vs Issue Price
-# 2. Subscription status & Demand indicators
-# 3. Business model & Industry risks
-# 4. Expected listing performance
-# 5. Final ranking recommendation for listing gain
-
-# Important:
-# - GMP is unofficial and volatile.
-# - Clearly state if any specific data is unavailable.
-# - Provide a clear, actionable summary."""
-#     return prompt
-
-
-# def run_gemini_direct_analysis(prompt: str, api_key: str) -> str:
-#     """Calls Gemini API directly to generate in-page analysis."""
-#     try:
-#         if GENAI_AVAILABLE is True:
-#             client = genai.Client(api_key=api_key)
-#             response = client.models.generate_content(
-#                 model='gemini-2.5-flash',
-#                 contents=prompt
-#             )
-#             return response.text
-#         elif GENAI_AVAILABLE == "legacy":
-#             import google.generativeai as genai_legacy
-#             genai_legacy.configure(api_key=api_key)
-#             model = genai_legacy.GenerativeModel("gemini-1.5-flash")
-#             response = model.generate_content(prompt)
-#             return response.text
-#         else:
-#             return "Google GenAI SDK is not installed. Please run `pip install google-genai`."
-#     except Exception as e:
-#         return f"Error communicating with Gemini API: {str(e)}"
-
-
-# # --- STREAMLIT UI ---
-# st.title("📈 Mainboard IPO Screener & Live Analyst")
-# st.caption(f"Filtering live Mainboard IPOs for Today: **{datetime.date.today().strftime('%d-%b-%Y')}**")
-
-# # --- SIDEBAR CONTROLS ---
-# with st.sidebar:
-#     st.header("⚙️ Filter Settings")
-#     gmp_threshold = st.slider("Min GMP Percentage (%)", min_value=0.0, max_value=100.0, value=15.0, step=1.0)
-#     only_open_today = st.checkbox("Show Only IPOs Open Today", value=True, help="Filters by Open Date <= Today <= Close Date")
-    
-#     st.markdown("---")
-#     st.subheader("🔑 Gemini API Settings")
-#     api_key_input = st.text_input(
-#         "Google Gemini API Key (Optional)",
-#         type="password",
-#         value=os.environ.get("GEMINI_API_KEY", ""),
-#         help="Provide your key to get automatic in-page analysis, or use the instant copy-paste box below."
-#     )
-    
-#     if st.button("🔄 Refresh Data", use_container_width=True):
-#         st.cache_data.clear()
-#         st.rerun()
-
-# # --- FETCH & FILTER DATA ---
-# with st.spinner("Scraping and analyzing live IPO data..."):
-#     try:
-#         raw_df = load_scraped_data()
-#         filtered_df = filter_ipos(raw_df, threshold=gmp_threshold, only_open=only_open_today)
-#     except Exception as e:
-#         st.error(f"Failed to fetch IPO data: {e}")
-#         filtered_df = pd.DataFrame()
-
-# # --- MAIN DASHBOARD ---
-# col1, col2, col3 = st.columns(3)
-# col1.metric("Total Scraped", len(raw_df) if not raw_df.empty else 0)
-# col2.metric("Matching Filters", len(filtered_df))
-# col3.metric("Min GMP Filter", f"{gmp_threshold}%")
-
-# st.markdown("### 📋 Screened Mainboard IPOs")
-
-# if filtered_df.empty:
-#     st.warning("No Mainboard IPOs match your criteria for today.")
-# else:
-#     # Display the styled dataframe
-#     st.dataframe(
-#         filtered_df[[
-#             "IPO Name", "Issue Price", "GMP", "GMP Percentage", 
-#             "Subscription", "Open Date", "Close Date", "Listing Date", "Updated On"
-#         ]],
-#         use_container_width=True,
-#         hide_index=True
-#     )
-
-# st.markdown("---")
-
-# # --- IN-PAGE GEMINI SHORT-PAGE / ANALYZER PANEL ---
-# st.subheader("🤖 Google Gemini IPO Research Assistant")
-
-# if filtered_df.empty:
-#     st.info("No IPOs available to generate an analysis.")
-# else:
-#     # Generate the formatted prompt from current data
-#     prompt_text = generate_gemini_prompt(filtered_df)
-
-#     tab1, tab2 = st.tabs(["✨ In-Page AI Summary", "📋 Ready-to-Copy Prompt"])
-
-#     with tab1:
-#         st.write("Generate a quick research briefing on this page without opening any new tab:")
-        
-#         if st.button("⚡ Generate Gemini Summary Now", type="primary"):
-#             if api_key_input:
-#                 with st.spinner("Gemini is evaluating IPO fundamentals, subscriptions, and GMP..."):
-#                     ai_response = run_gemini_direct_analysis(prompt_text, api_key_input)
-#                     st.markdown("### 📊 In-Page Research Brief")
-#                     st.markdown(ai_response)
-#             else:
-#                 st.info("💡 **Tip:** Enter your Gemini API Key in the left sidebar to generate responses automatically here. Alternatively, grab the prompt in the next tab to paste into your chat.")
-
-#     with tab2:
-#         st.write("Copy the structured analyst prompt with one click:")
-#         st.code(prompt_text, language="markdown")
-
-
-
-
-
-# """
-# Streamlit user interface for the Mainboard IPO GMP Screener.
-# """
-# import streamlit as st
-# import pandas as pd
-# from datetime import datetime
-
-# from config import GMP_THRESHOLD_DEFAULT
-# from scraper import get_ipo_data, filter_ipos
-
-# st.set_page_config(
-#     page_title="Mainboard IPO GMP Screener",
-#     page_icon="📈",
-#     layout="wide"
-# )
-
-# # ----------------- UI / SIDEBAR -----------------
-# st.sidebar.title("⚙️ Configuration")
-
-# threshold_input = st.sidebar.number_input(
-#     "GMP Threshold %",
-#     min_value=0.0,
-#     max_value=500.0,
-#     value=float(GMP_THRESHOLD_DEFAULT),
-#     step=1.0,
-#     help="Filter to show only IPOs with a GMP % strictly greater than this value."
-# )
-
-# st.sidebar.markdown("---")
-# st.sidebar.info("This application uses a headless browser to safely scrape live Mainboard IPO GMP data when triggered.")
-
-# # ----------------- MAIN AREA -----------------
-# st.title("📈 Mainboard IPO GMP Screener")
-# st.markdown("Easily extract, filter, and discover highly demanded Mainboard IPOs based on their current Grey Market Premium (GMP).")
-
-# if st.button("🚀 Run Screener", type="primary", use_container_width=True):
-#     with st.spinner("Firing up headless browser to bypass protections. This may take 5-10 seconds..."):
-#         try:
-#             # Scrape, Process, Filter
-#             raw_df = get_ipo_data()
-#             filtered_df = filter_ipos(raw_df, threshold_input)
-            
-#             # Metrics Calculation
-#             total_found = len(raw_df)
-#             total_above_threshold = len(filtered_df)
-#             highest_gmp = f"{filtered_df['GMP Percentage'].iloc[0]:.2f}%" if not filtered_df.empty else "N/A"
-            
-#             # Summary Cards
-#             st.markdown("### 📊 Summary Metrics")
-#             col1, col2, col3 = st.columns(3)
-#             col1.metric("Total Mainboard IPOs Found", total_found)
-#             col2.metric(f"IPOs Above {threshold_input}% Threshold", total_above_threshold)
-#             col3.metric("Highest GMP %", highest_gmp)
-            
-#             # Results Table
-#             st.markdown(f"### 📋 Top Mainboard IPOs (> {threshold_input}%)")
-            
-#             if filtered_df.empty:
-#                 st.warning(f"No active Mainboard IPOs found with a GMP higher than {threshold_input}%.")
-#             else:
-#                 # Formatting columns for display
-#                 display_df = filtered_df.copy()
-                
-#                 display_df["Issue Price"] = display_df["Issue Price"].apply(lambda x: f"₹{x:,.2f}" if x > 0 else "TBA")
-#                 display_df["GMP"] = display_df["GMP"].apply(lambda x: f"₹{x:,.2f}")
-#                 display_df["GMP Percentage"] = display_df["GMP Percentage"].apply(lambda x: f"{x:.2f}%")
-                
-#                 st.dataframe(display_df, use_container_width=True, hide_index=True)
-                
-#                 # Download Button
-#                 csv = filtered_df.to_csv(index=False).encode('utf-8')
-#                 st.download_button(
-#                     label="💾 Download Results CSV",
-#                     data=csv,
-#                     file_name=f"Mainboard_IPO_Screener_{datetime.now().strftime('%Y%m%d_%H%M')}.csv",
-#                     mime="text/csv"
-#                 )
-
-#         except ConnectionError as e:
-#             st.error(f"🌐 **Network Error:** {e}")
-#             st.info("The connection timed out or Cloudflare blocked the browser.")
-#         except ValueError as e:
-#             st.error(f"❌ **Data Parsing Error:** {str(e)}")
-#         except Exception as e:
-#             st.error(f"⚠️ **Unexpected Error:** {str(e)}")
-# else:
-#     st.info("👈 Set your threshold on the left and click **'Run Screener'** to fetch live data.")
