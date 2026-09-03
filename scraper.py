@@ -8,6 +8,7 @@ import difflib
 from typing import List, Dict, Any, Tuple, Optional
 from bs4 import BeautifulSoup
 import pandas as pd
+import cloudscraper
 
 from selenium import webdriver
 from selenium.webdriver.chrome.service import Service
@@ -28,53 +29,45 @@ def get_today_ist() -> datetime.date:
 
 
 def get_ipowatch_subscription_data() -> pd.DataFrame:
-    """Scrapes QIB and Retail data manually using BeautifulSoup to avoid Pandas parsing errors."""
+    """Scrapes QIB and Retail data using Cloudscraper to bypass anti-bot protections."""
     url = "https://ipowatch.in/ipo-subscription-status-today/"
     
-    options = Options()
-    # Using 'headless=new' handles modern browser anti-bot detection much better
-    options.add_argument("--headless=new") 
-    options.add_argument("--disable-gpu")
-    options.add_argument("--no-sandbox")
-    options.add_argument("--disable-dev-shm-usage")
-    options.add_argument("user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36")
+    # Initialize the scraper to mimic a real desktop Chrome browser
+    scraper = cloudscraper.create_scraper(
+        browser={
+            'browser': 'chrome',
+            'platform': 'windows',
+            'desktop': True
+        }
+    )
     
-    if platform.system() == "Linux":
-        chromium_path = shutil.which("chromium") or shutil.which("chromium-browser") or "/usr/bin/chromium"
-        chromedriver_path = shutil.which("chromedriver") or "/usr/bin/chromedriver"
-        options.binary_location = chromium_path
-        service = Service(chromedriver_path)
-    else:
-        service = Service(ChromeDriverManager().install())
-
-    driver = None
     try:
-        driver = webdriver.Chrome(service=service, options=options)
-        driver.set_page_load_timeout(30)
-        driver.get(url)
-        time.sleep(10) # Extended wait to ensure Cloudflare verification finishes
+        # Fetch the page directly
+        res = scraper.get(url, timeout=20)
+        res.raise_for_status()
         
-        soup = BeautifulSoup(driver.page_source, 'html.parser')
-        driver.quit()
+        soup = BeautifulSoup(res.text, 'html.parser')
         
-        # Manually find and parse the table
         for table in soup.find_all('table'):
-            headers = [th.text.strip().lower() for th in table.find_all(['th', 'td'])[:15]]
+            rows = table.find_all('tr')
+            if not rows:
+                continue
+                
+            headers = [col.text.strip().lower() for col in rows[0].find_all(['th', 'td'])]
             
-            # Identify column indices robustly
             qib_idx = next((i for i, h in enumerate(headers) if 'qib' in h), -1)
             ret_idx = next((i for i, h in enumerate(headers) if 'retail' in h), -1)
-            ipo_idx = next((i for i, h in enumerate(headers) if 'ipo' in h), 0)
+            ipo_idx = next((i for i, h in enumerate(headers) if 'ipo' in h or 'name' in h), 0)
             
             if qib_idx != -1 and ret_idx != -1:
                 data = []
-                rows = table.find('tbody').find_all('tr') if table.find('tbody') else table.find_all('tr')[1:]
-                
-                for row in rows:
-                    cols = [td.text.strip() for td in row.find_all('td')]
+                for row in rows[1:]:
+                    cols = [col.text.strip() for col in row.find_all(['td', 'th'])]
                     if len(cols) > max(qib_idx, ret_idx, ipo_idx):
+                        # Clean the IPO name strictly to improve matching later
+                        clean_ipo_name = cols[ipo_idx].replace('IPO', '').strip()
                         data.append({
-                            'IPO': cols[ipo_idx],
+                            'IPO': clean_ipo_name,
                             'QIB (x)': cols[qib_idx],
                             'Retail (x)': cols[ret_idx]
                         })
@@ -83,13 +76,10 @@ def get_ipowatch_subscription_data() -> pd.DataFrame:
                     return pd.DataFrame(data)
                     
     except Exception as e:
-        print(f"Selenium/Parsing failed for IPO Watch: {e}")
-        if driver:
-            driver.quit()
+        print(f"Cloudscraper failed for IPO Watch: {e}")
             
     return pd.DataFrame(columns=['IPO', 'QIB (x)', 'Retail (x)'])
-
-
+    
 def fetch_html() -> str:
     """Fetches HTML using headless Selenium."""
     options = Options()
