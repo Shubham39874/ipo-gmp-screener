@@ -28,11 +28,74 @@ def get_today_ist() -> datetime.date:
     return datetime.datetime.now(IST_TIMEZONE).date()
 
 
+def _parse_vertical_subscription_table(table) -> Tuple[Optional[str], Optional[str]]:
+    """Extracts QIB (x) and Retail (x) from IPO Watch's new vertical Category table."""
+    rows = table.find_all('tr')
+    if len(rows) < 2:
+        return None, None
+
+    headers = [col.get_text(strip=True).lower() for col in rows[0].find_all(['th', 'td'])]
+    cat_idx = next((i for i, h in enumerate(headers) if 'category' in h), -1)
+    sub_idx = next((i for i, h in enumerate(headers) if 'subscription' in h or '(x)' in h), -1)
+
+    if cat_idx == -1 or sub_idx == -1:
+        return None, None
+
+    qib_val, ret_val = None, None
+    for row in rows[1:]:
+        cols = [col.get_text(strip=True) for col in row.find_all(['td', 'th'])]
+        if len(cols) <= max(cat_idx, sub_idx):
+            continue
+        category = cols[cat_idx].lower()
+        value = cols[sub_idx]
+
+        if category.startswith('qib') and qib_val is None:
+            qib_val = value
+        elif ('retail' in category or category.startswith('rii')) and ret_val is None:
+            ret_val = value
+
+    return qib_val, ret_val
+
+
+def _find_ipo_name_for_table(table) -> Optional[str]:
+    """Finds the IPO name heading/label placed above a vertical subscription table."""
+    # Walk previous headings and skip generic section titles
+    generic_titles = {'subscription status', 'ipo subscription status', 'live ipo subscription status'}
+    for prev in table.find_all_previous(['h1', 'h2', 'h3', 'h4'], limit=6):
+        text = prev.get_text(" ", strip=True)
+        if not text:
+            continue
+        lower = text.lower()
+        if lower in generic_titles or lower.startswith('subscription'):
+            continue
+        clean = re.sub(r'\b(IPO|Subscription|Status|Ltd\.?|Limited)\b', '', text, flags=re.IGNORECASE).strip(" -|:")
+        if clean:
+            return clean
+    return None
+
+
+def _fetch_single_ipo_subscription(scraper, ipo_name: str) -> Tuple[str, str]:
+    """Fallback: fetches QIB and Retail directly from ipowatch.in/<slug>-ipo-subscription-status/."""
+    slug = re.sub(r'[^a-z0-9]+', '-', ipo_name.lower()).strip('-')
+    url = f"https://ipowatch.in/{slug}-ipo-subscription-status/"
+    try:
+        res = scraper.get(url, timeout=12)
+        if res.status_code != 200:
+            return 'N/A', 'N/A'
+        soup = BeautifulSoup(res.text, 'html.parser')
+        for table in soup.find_all('table'):
+            qib_val, ret_val = _parse_vertical_subscription_table(table)
+            if qib_val or ret_val:
+                return qib_val or 'N/A', ret_val or 'N/A'
+    except Exception as e:
+        print(f"Fallback fetch failed for {ipo_name} ({url}): {e}")
+    return 'N/A', 'N/A'
+
+
 def get_ipowatch_subscription_data() -> pd.DataFrame:
-    """Scrapes QIB and Retail data using Cloudscraper to bypass anti-bot protections."""
+    """Scrapes QIB and Retail data from IPO Watch (supports both new vertical cards and old summary table)."""
     url = "https://ipowatch.in/ipo-subscription-status-today/"
-    
-    # Initialize the scraper to mimic a real desktop Chrome browser
+
     scraper = cloudscraper.create_scraper(
         browser={
             'browser': 'chrome',
@@ -40,46 +103,60 @@ def get_ipowatch_subscription_data() -> pd.DataFrame:
             'desktop': True
         }
     )
-    
+
     try:
-        # Fetch the page directly
         res = scraper.get(url, timeout=20)
         res.raise_for_status()
-        
         soup = BeautifulSoup(res.text, 'html.parser')
-        
+
+        vertical_data = []
+        horizontal_data = []
+
         for table in soup.find_all('table'):
             rows = table.find_all('tr')
             if not rows:
                 continue
-                
-            headers = [col.text.strip().lower() for col in rows[0].find_all(['th', 'td'])]
-            
+
+            # 1. Try NEW vertical card layout (Category | Subscription (x) | ...)
+            qib_val, ret_val = _parse_vertical_subscription_table(table)
+            if qib_val or ret_val:
+                ipo_name = _find_ipo_name_for_table(table)
+                if ipo_name:
+                    vertical_data.append({
+                        'IPO': ipo_name,
+                        'QIB (x)': qib_val or 'N/A',
+                        'Retail (x)': ret_val or 'N/A'
+                    })
+                continue
+
+            # 2. Fallback to OLD horizontal summary table layout
+            headers = [col.get_text(strip=True).lower() for col in rows[0].find_all(['th', 'td'])]
             qib_idx = next((i for i, h in enumerate(headers) if 'qib' in h), -1)
             ret_idx = next((i for i, h in enumerate(headers) if 'retail' in h), -1)
             ipo_idx = next((i for i, h in enumerate(headers) if 'ipo' in h or 'name' in h), 0)
-            
+
             if qib_idx != -1 and ret_idx != -1:
-                data = []
                 for row in rows[1:]:
-                    cols = [col.text.strip() for col in row.find_all(['td', 'th'])]
+                    cols = [col.get_text(strip=True) for col in row.find_all(['td', 'th'])]
                     if len(cols) > max(qib_idx, ret_idx, ipo_idx):
-                        # Clean the IPO name strictly to improve matching later
                         clean_ipo_name = cols[ipo_idx].replace('IPO', '').strip()
-                        data.append({
+                        horizontal_data.append({
                             'IPO': clean_ipo_name,
                             'QIB (x)': cols[qib_idx],
                             'Retail (x)': cols[ret_idx]
                         })
-                
-                if data:
-                    return pd.DataFrame(data)
-                    
+
+        if vertical_data:
+            return pd.DataFrame(vertical_data)
+        if horizontal_data:
+            return pd.DataFrame(horizontal_data)
+
     except Exception as e:
         print(f"Cloudscraper failed for IPO Watch: {e}")
-            
+
     return pd.DataFrame(columns=['IPO', 'QIB (x)', 'Retail (x)'])
-    
+
+
 def fetch_html() -> str:
     """Fetches HTML using headless Selenium."""
     options = Options()
@@ -93,7 +170,7 @@ def fetch_html() -> str:
     if platform.system() == "Linux":
         chromium_path = shutil.which("chromium") or shutil.which("chromium-browser") or "/usr/bin/chromium"
         chromedriver_path = shutil.which("chromedriver") or "/usr/bin/chromedriver"
-        
+
         options.binary_location = chromium_path
         service = Service(chromedriver_path)
     else:
@@ -106,7 +183,7 @@ def fetch_html() -> str:
             driver.set_page_load_timeout(REQUEST_TIMEOUT)
             driver.get(SOURCE_URL)
             time.sleep(8)
-            
+
             html = driver.page_source
             if "GMP" in html.upper() and "PRICE" in html.upper():
                 driver.quit()
@@ -126,7 +203,12 @@ def fetch_html() -> str:
 def clean_date_string(date_str: str) -> str:
     if not date_str or date_str.strip() in ['', '--', '-']:
         return "-"
-    match = re.search(r'\b\d{1,2}[-/\s][A-Za-z]{3}(?:[-/\s]\d{2,4})?\b|\b\d{1,2}[-/\s]\d{1,2}(?:[-/\s]\d{2,4})?\b', date_str.strip())
+    # Match dates even when concatenated with text like '18-NovGMP: 18'
+    match = re.search(
+        r'\b\d{1,2}[-/\s](?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)(?:[-/\s]\d{2,4})?|\b\d{1,2}[-/\s]\d{1,2}(?:[-/\s]\d{2,4})?\b',
+        date_str.strip(),
+        flags=re.IGNORECASE,
+    )
     if match:
         return match.group(0).strip()
     return date_str.strip()
@@ -225,16 +307,16 @@ def get_ipo_data() -> pd.DataFrame:
     soup = BeautifulSoup(html, 'html.parser')
     tables = soup.find_all('table')
     target_table = None
-    
+
     for table in tables:
         table_text = table.get_text(separator=' ').upper()
         if 'GMP' in table_text and 'PRICE' in table_text and 'NAME' in table_text:
             target_table = table
             break
-            
+
     if not target_table:
         raise ValueError("Could not locate the IPO GMP table.")
-        
+
     headers = target_table.find('thead')
     if headers:
         header_cols = [th.text.strip().lower() for th in headers.find_all('th')]
@@ -255,26 +337,26 @@ def get_ipo_data() -> pd.DataFrame:
 
     rows = target_table.find('tbody').find_all('tr') if target_table.find('tbody') else target_table.find_all('tr')[1:]
     parsed_data: List[Dict[str, Any]] = []
-    
+
     for row in rows:
         cols = row.find_all('td')
-        if len(cols) < 5: 
+        if len(cols) < 5:
             continue
-            
+
         def get_col_text(idx: int) -> str:
             return cols[idx].text.strip() if 0 <= idx < len(cols) else "-"
 
         raw_name = get_col_text(col_map['ipo'])
         raw_price = get_col_text(col_map['price'])
         raw_gmp = get_col_text(col_map['gmp'])
-        
+
         if ' SME' in raw_name.upper():
             continue
-            
+
         clean_name = raw_name.split(' IPO')[0].strip() if ' IPO' in raw_name else raw_name.strip()
         issue_price = extract_price(raw_price)
         gmp_value, gmp_pct = extract_gmp_data(raw_gmp, issue_price)
-        
+
         parsed_data.append({
             "IPO Name": clean_name,
             "Issue Price": issue_price,
@@ -286,41 +368,51 @@ def get_ipo_data() -> pd.DataFrame:
             "Listing Date": clean_date_string(get_col_text(col_map['listing'])),
             "Updated On": get_col_text(col_map['updated'])
         })
-            
+
     main_df = pd.DataFrame(parsed_data)
-    
-    # Merge QIB and Retail Data with Fuzzy Matching
+
+    # Merge QIB and Retail Data with Fuzzy Matching + Per-IPO Fallback for open IPOs
     sub_df = get_ipowatch_subscription_data()
+    fallback_scraper = None
     qib_list = []
     retail_list = []
-    
-    if not sub_df.empty:
-        sub_ipos = sub_df['IPO'].astype(str).tolist()
-        for ipo_name in main_df['IPO Name']:
-            matches = difflib.get_close_matches(str(ipo_name), sub_ipos, n=1, cutoff=0.5)
+
+    sub_ipos = sub_df['IPO'].astype(str).tolist() if not sub_df.empty else []
+
+    for _, row in main_df.iterrows():
+        ipo_name = str(row['IPO Name'])
+        qib_val, ret_val = 'N/A', 'N/A'
+
+        if sub_ipos:
+            matches = difflib.get_close_matches(ipo_name, sub_ipos, n=1, cutoff=0.5)
             if not matches:
                 for s_ipo in sub_ipos:
-                    if str(s_ipo).lower() in str(ipo_name).lower() or str(ipo_name).lower() in str(s_ipo).lower():
+                    if s_ipo.lower() in ipo_name.lower() or ipo_name.lower() in s_ipo.lower():
                         matches = [s_ipo]
                         break
             if matches:
                 match_row = sub_df[sub_df['IPO'] == matches[0]].iloc[0]
-                qib_list.append(match_row['QIB (x)'])
-                retail_list.append(match_row['Retail (x)'])
-            else:
-                qib_list.append('N/A')
-                retail_list.append('N/A')
-    else:
-        qib_list = ['N/A'] * len(main_df)
-        retail_list = ['N/A'] * len(main_df)
-        
+                qib_val = match_row['QIB (x)']
+                ret_val = match_row['Retail (x)']
+
+        # If still N/A and the IPO is currently open, fetch its dedicated IPO Watch subscription page
+        if qib_val == 'N/A' and is_ipo_currently_open(str(row['Open Date']), str(row['Close Date'])):
+            if fallback_scraper is None:
+                fallback_scraper = cloudscraper.create_scraper(
+                    browser={'browser': 'chrome', 'platform': 'windows', 'desktop': True}
+                )
+            qib_val, ret_val = _fetch_single_ipo_subscription(fallback_scraper, ipo_name)
+
+        qib_list.append(qib_val)
+        retail_list.append(ret_val)
+
     main_df['QIB (x)'] = qib_list
     main_df['Retail (x)'] = retail_list
-    
+
     # Enforce strict column ordering for Streamlit UI
     col_order = ['IPO Name', 'Issue Price', 'GMP', 'GMP Percentage', 'QIB (x)', 'Retail (x)', 'Subscription', 'Open Date', 'Close Date', 'Listing Date', 'Updated On']
     main_df = main_df[[c for c in col_order if c in main_df.columns]]
-    
+
     return main_df
 
 
