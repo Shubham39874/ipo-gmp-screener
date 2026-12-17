@@ -133,18 +133,20 @@ def format_ipo_rows_for_prompt(df: pd.DataFrame) -> str:
 
         price_str = (
             f"₹{issue_price:,.2f}"
-            if isinstance(issue_price, (int, float)) and issue_price > 0
-            else str(issue_price)
+            if isinstance(issue_price, (int, float))
+            and pd.notna(issue_price)
+            and issue_price > 0
+            else ("TBA" if pd.isna(issue_price) or issue_price == 0 else str(issue_price))
         )
         gmp_str = (
             f"₹{gmp:,.2f}"
-            if isinstance(gmp, (int, float))
-            else str(gmp)
+            if isinstance(gmp, (int, float)) and pd.notna(gmp)
+            else ("N/A" if pd.isna(gmp) else str(gmp))
         )
         gmp_pct_str = (
             f"{gmp_pct:.2f}%"
-            if isinstance(gmp_pct, (int, float))
-            else str(gmp_pct)
+            if isinstance(gmp_pct, (int, float)) and pd.notna(gmp_pct)
+            else ("N/A" if pd.isna(gmp_pct) else str(gmp_pct))
         )
 
         block = (
@@ -353,10 +355,11 @@ with tab1:
 
         total_found = len(raw_df)
         total_above_threshold = len(filtered_df)
+        valid_gmp = pd.to_numeric(
+            filtered_df["GMP Percentage"], errors="coerce"
+        ).dropna()
         highest_gmp = (
-            f"{filtered_df['GMP Percentage'].iloc[0]:.2f}%"
-            if not filtered_df.empty
-            else "N/A"
+            f"{valid_gmp.max():.2f}%" if not valid_gmp.empty else "N/A"
         )
 
         st.markdown("### 📊 Summary Metrics")
@@ -377,18 +380,18 @@ with tab1:
             display_df = filtered_df.copy()
             display_df["Issue Price"] = display_df["Issue Price"].apply(
                 lambda x: f"₹{x:,.2f}"
-                if isinstance(x, (int, float)) and x > 0
+                if isinstance(x, (int, float)) and pd.notna(x) and x > 0
                 else "TBA"
             )
             display_df["GMP"] = display_df["GMP"].apply(
                 lambda x: f"₹{x:,.2f}"
-                if isinstance(x, (int, float))
-                else str(x)
+                if isinstance(x, (int, float)) and pd.notna(x)
+                else ("N/A" if pd.isna(x) else str(x))
             )
             display_df["GMP Percentage"] = display_df["GMP Percentage"].apply(
                 lambda x: f"{x:.2f}%"
-                if isinstance(x, (int, float))
-                else str(x)
+                if isinstance(x, (int, float)) and pd.notna(x)
+                else ("N/A" if pd.isna(x) else str(x))
             )
 
             st.dataframe(display_df, use_container_width=True, hide_index=True)
@@ -583,38 +586,38 @@ with tab3:
 
     ### 📌 Step-by-Step Guide
 
-    1. **Run the Screener:**
-       - Adjust the **GMP Threshold %** in the left sidebar (e.g., `20%` or `30%`).
-       - Click **🚀 Run Screener** in **Tab 1** to scrape live Mainboard IPO GMP and subscription data.
+1. **Run the Screener:**
+  - Adjust the **GMP Threshold %** in the left sidebar (e.g., `20%` or `30%`).
+  - Click **🚀 Run Screener** in **Tab 1** to scrape live Mainboard IPO GMP and subscription data.
 
-    2. **Review Filtered IPOs:**
-       - Review the summary metrics (Total found, Above threshold, Highest GMP) and the filtered table.
-       - Download the filtered CSV if you want a local backup.
+2. **Review Filtered IPOs:**
+- Review the summary metrics (Total found, Above threshold, Highest GMP) and the filtered table.
+  - Download the filtered CSV if you want a local backup.
 
-    3. **Switch to Gemini Assistant:**
-       - Click on the **🤖 Gemini IPO Research Assistant** tab (Tab 2).
+3. **Switch to Gemini Assistant:**
+- Click on the **🤖 Gemini IPO Research Assistant** tab (Tab 2).
 
-    4. **Select IPOs for Research:**
-       - Use the multiselect dropdown to pick the specific IPOs you want to analyze.
-       - If an IPO is missing or not yet in the active table, add its name in the manual entry input.
+4. **Select IPOs for Research:**
+- Use the multiselect dropdown to pick the specific IPOs you want to analyze.
+  - If an IPO is missing or not yet in the active table, add its name in the manual entry input.
 
-    5. **Choose Your Prompt Template:**
-       - **Mainboard IPO Shortlist:** Ranks IPOs based on demand, subscription, and listing gain suitability.
-       - **Detailed Fundamental Analysis:** Comprehensive 19-point check covering 3-year revenue, EBITDA, PAT, debt, valuation, and peer comparisons.
-       - **Red Flag Check:** Detects aggressive pricing, falling margins, litigation, customer concentration, and RHP risks.
-       - **Custom Question:** Ask Gemini your own tailored question regarding the shortlisted IPOs.
+5. **Choose Your Prompt Template:**
+- **Mainboard IPO Shortlist:** Ranks IPOs based on demand, subscription, and listing gain suitability.
+  - **Detailed Fundamental Analysis:** Comprehensive 19-point check covering 3-year revenue, EBITDA, PAT, debt, valuation, and peer comparisons.
+  - **Red Flag Check:** Detects aggressive pricing, falling margins, litigation, customer concentration, and RHP risks.
+  - **Custom Question:** Ask Gemini your own tailored question regarding the shortlisted IPOs.
 
-    6. **Copy or Download the Prompt:**
-       - Click the green **📋 One-Click Copy Prompt** button (or manually select and copy from the text box).
-       - Or click **💾 Download Prompt (.txt)** to save it for later.
+6. **Copy or Download the Prompt:**
+- Click the green **📋 One-Click Copy Prompt** button (or manually select and copy from the text box).
+  - Or click **💾 Download Prompt (.txt)** to save it for later.
 
-    7. **Open Google Gemini:**
-       - Click **🚀 Open Gemini in Same Tab** to navigate in your current window.
-       - If your browser prevents same-tab top-frame redirection, click **🌐 Open Gemini in New Tab**.
+7. **Open Google Gemini:**
+- Click **🚀 Open Gemini in Same Tab** to navigate in your current window.
+  - If your browser prevents same-tab top-frame redirection, click **🌐 Open Gemini in New Tab**.
 
-    8. **Paste and Analyze in Gemini:**
-       - Log into [gemini.google.com](https://gemini.google.com/) using your Google account.
-       - Paste the prompt into Gemini and press enter.
-       - Gemini will fetch the latest RHP filings, live financial news, and peer valuations directly.
+8. **Paste and Analyze in Gemini:**
+- Log into [gemini.google.com](https://gemini.google.com/) using your Google account.
+  - Paste the prompt into Gemini and press enter.
+  - Gemini will fetch the latest RHP filings, live financial news, and peer valuations directly.
     """
     )
