@@ -129,7 +129,7 @@ def format_ipo_rows_for_prompt(df: pd.DataFrame) -> str:
         open_date = row.get("Open Date", "TBA")
         close_date = row.get("Close Date", "TBA")
         listing_date = row.get("Listing Date", "TBA")
-        updated_on = row.get("Updated On", "N/A")
+        issue_size = row.get("Issue Size", "N/A")
 
         price_str = (
             f"₹{issue_price:,.2f}"
@@ -155,7 +155,7 @@ def format_ipo_rows_for_prompt(df: pd.DataFrame) -> str:
             f"  - Current GMP: {gmp_str} ({gmp_pct_str})\n"
             f"  - Demand: Total Subs {subscription} | QIB: {qib} | Retail: {retail}\n"
             f"  - Timeline: Open: {open_date} | Close: {close_date} | Expected Listing: {listing_date}\n"
-            f"  - GMP Last Updated: {updated_on}"
+            f"  - Issue Size: {issue_size}"
         )
         lines.append(block)
 
@@ -488,7 +488,7 @@ with tab2:
                 "Open Date": "TBA",
                 "Close Date": "TBA",
                 "Listing Date": "TBA",
-                "Updated On": "Manual Entry",
+                "Issue Size": "Refer latest RHP",
             }
             for name in extra_names
         ]

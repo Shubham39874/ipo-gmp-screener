@@ -28,7 +28,7 @@ INVESTORGAIN_GMP_URL = (
 INVESTORGAIN_SUB_URL = (
     "https://www.investorgain.com/report/ipo-subscription-live/333/ipo/"
 )
-IPOMARKET_OPEN_URL = "https://www.ipomarket.in/ipo/open"
+IPO360_URL = "https://www.ipo360.in/"
 
 HTTP_HEADERS = {
     "User-Agent": (
@@ -59,11 +59,11 @@ def _match_ipo_name(target: str, candidates: List[str]) -> Optional[str]:
 
     norm_map = {_normalize_name(c): c for c in candidates if _normalize_name(c)}
 
-    # 1. Exact normalized match (handles 'Appl Containers' vs 'APPL Containers')
+    # 1. Exact normalized match
     if norm_target in norm_map:
         return norm_map[norm_target]
 
-    # 2. Substring match
+    # 2. Substring match (e.g. 'shriram food' in 'shriram food industry')
     for norm_cand, orig_cand in norm_map.items():
         if min(len(norm_cand), len(norm_target)) >= 4 and (
             norm_cand in norm_target or norm_target in norm_cand
@@ -78,6 +78,15 @@ def _match_ipo_name(target: str, candidates: List[str]) -> Optional[str]:
         return norm_map[close[0]]
 
     return None
+
+
+def _clean_size_string(size_str: str) -> str:
+    if not size_str:
+        return "N/A"
+    cleaned = re.sub(r"\s+", " ", str(size_str)).strip()
+    if cleaned.upper() in {"", "-", "--", "N/A", "NA", "TBA"}:
+        return "N/A"
+    return cleaned
 
 
 def _create_driver() -> webdriver.Chrome:
@@ -110,24 +119,44 @@ def _create_driver() -> webdriver.Chrome:
     return driver
 
 
-def _fetch_ipomarket_fast() -> str:
-    """Tries a lightweight HTTP request for ipomarket.in before falling back to Selenium."""
+def _dismiss_ipo360_notice(driver: webdriver.Chrome) -> None:
+    """Dismisses IPO360's GMP disclaimer modal ('I Understand & Continue') if present."""
     try:
-        res = requests.get(
-            IPOMARKET_OPEN_URL, headers=HTTP_HEADERS, timeout=12
+        buttons = driver.find_elements(
+            By.XPATH,
+            "//button[contains(translate(normalize-space(.), "
+            "'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'understand')]",
         )
+        for btn in buttons:
+            if btn.is_displayed():
+                btn.click()
+                time.sleep(0.5)
+                break
+    except Exception:
+        pass
+
+
+def _fetch_ipo360_fast() -> str:
+    """Tries a lightweight HTTP request for ipo360.in before falling back to Selenium."""
+    try:
+        res = requests.get(IPO360_URL, headers=HTTP_HEADERS, timeout=12)
         if res.status_code == 200:
             upper_text = res.text.upper()
-            if "<TABLE" in upper_text and "GMP" in upper_text and "MAINBOARD" in upper_text:
+            if (
+                "<TABLE" in upper_text
+                and "GMP" in upper_text
+                and "SIZE" in upper_text
+                and "COMPANY" in upper_text
+            ):
                 return res.text
     except Exception as e:
-        print(f"DEBUG: Fast HTTP fetch for ipomarket.in skipped: {e}")
+        print(f"DEBUG: Fast HTTP fetch for ipo360.in skipped: {e}")
     return ""
 
 
 def fetch_all_pages() -> Tuple[str, str, str]:
-    """Fetches InvestorGain main/subscription tables and ipomarket.in GMP table."""
-    ipomarket_html = _fetch_ipomarket_fast()
+    """Fetches InvestorGain main/subscription tables and IPO360 calendar table."""
+    ipo360_html = _fetch_ipo360_fast()
 
     for attempt in range(MAX_RETRIES):
         driver = None
@@ -159,23 +188,25 @@ def fetch_all_pages() -> Tuple[str, str, str]:
                     f"DEBUG: Could not load InvestorGain subscription page: {sub_err}"
                 )
 
-            # 3. Fallback: load ipomarket.in in the same Selenium session if HTTP fetch missed it
-            if not ipomarket_html:
+            # 3. Fallback: load ipo360.in in the same Selenium session if HTTP fetch missed it
+            if not ipo360_html:
                 try:
-                    driver.get(IPOMARKET_OPEN_URL)
+                    driver.get(IPO360_URL)
+                    _dismiss_ipo360_notice(driver)
                     WebDriverWait(driver, 15).until(
                         lambda d: d.find_elements(By.TAG_NAME, "table")
                         and "GMP" in d.page_source.upper()
-                        and "COMPANY" in d.page_source.upper()
+                        and "SIZE" in d.page_source.upper()
                     )
-                    time.sleep(1.5)
-                    ipomarket_html = driver.page_source
+                    _dismiss_ipo360_notice(driver)
+                    time.sleep(1.0)
+                    ipo360_html = driver.page_source
                 except Exception as gmp_err:
                     print(
-                        f"DEBUG: Could not load ipomarket.in GMP page: {gmp_err}"
+                        f"DEBUG: Could not load ipo360.in GMP table: {gmp_err}"
                     )
 
-            return ig_main_html, ig_sub_html, ipomarket_html
+            return ig_main_html, ig_sub_html, ipo360_html
 
         except Exception as e:
             if attempt == MAX_RETRIES - 1:
@@ -187,32 +218,41 @@ def fetch_all_pages() -> Tuple[str, str, str]:
             if driver:
                 driver.quit()
 
-    return "", "", ipomarket_html
+    return "", "", ipo360_html
 
 
-def _extract_ipomarket_company_name(cell) -> str:
-    """Extracts the clean company name from IPO Market's COMPANY cell (skips initials badge and sector pill)."""
-    for a_tag in cell.find_all("a"):
-        a_parts = [s.strip() for s in a_tag.stripped_strings if s.strip()]
-        if len(a_parts) == 1 and len(a_parts[0]) > 2:
-            return re.split(r"\bIPO\b", a_parts[0], flags=re.IGNORECASE)[0].strip()
-
+def _extract_ipo360_company_name(cell) -> str:
+    """Extracts the clean company name from IPO360's COMPANY cell."""
+    skip_labels = {
+        "MAINBOARD",
+        "SME",
+        "MB",
+        "OPEN",
+        "UPCOMING",
+        "CLOSED",
+        "LISTED",
+    }
     parts = [s.strip() for s in cell.stripped_strings if s.strip()]
+    raw_name = ""
     for part in parts:
-        # Skip 1-2 character avatar initials (e.g., 'SM', 'SI', 'CI', 'HP', 'AC')
+        upper = part.upper()
+        if upper in skip_labels:
+            continue
         if len(part) <= 2 and part.isalpha() and part.isupper():
             continue
-        return re.split(r"\bIPO\b", part, flags=re.IGNORECASE)[0].strip()
+        raw_name = part
+        break
 
-    return re.split(
-        r"\bIPO\b", cell.get_text(" ", strip=True), flags=re.IGNORECASE
-    )[0].strip()
+    if not raw_name:
+        raw_name = cell.get_text(" ", strip=True)
+
+    return re.split(r"\bIPO\b", raw_name, flags=re.IGNORECASE)[0].strip()
 
 
 def extract_gmp_data(
     gmp_str: str, issue_price: float = 0.0
 ) -> Tuple[float, float]:
-    """Parses GMP ₹ value and % from formats like 'GMP ₹90 (+21.18%)', 'GMP ₹0 (+0.00%)', or 'GMP ₹-3 (-2.31%)'."""
+    """Parses GMP ₹ value and % from formats like '₹5.47 (5.2%)', '₹0 (0.0%)', or '₹-3 (-2.3%)'."""
     if not gmp_str:
         return float("nan"), float("nan")
 
@@ -233,7 +273,6 @@ def extract_gmp_data(
     gmp_value = float("nan")
     gmp_pct = float("nan")
 
-    # Handles 'GMP ₹90', '₹-5', '-₹5', '₹ 0'
     val_match = re.search(r"(-?)\s*₹\s*(-?\d+(?:\.\d+)?)", cleaned)
     if val_match:
         sign = (
@@ -259,47 +298,26 @@ def extract_gmp_data(
     return gmp_value, gmp_pct
 
 
-def parse_ipomarket_gmp_data(ipomarket_html: str) -> pd.DataFrame:
-    """Parses Mainboard IPO GMP (₹) and GMP (%) from ipomarket.in."""
-    cols_out = ["IPO", "GMP", "GMP Percentage"]
-    if not ipomarket_html:
+def parse_ipo360_data(ipo360_html: str) -> pd.DataFrame:
+    """Parses Mainboard GMP (₹), GMP (%), and Issue Size from ipo360.in's IPO Calendar table."""
+    cols_out = ["IPO", "GMP", "GMP Percentage", "Issue Size"]
+    if not ipo360_html:
         return pd.DataFrame(columns=cols_out)
 
-    soup = BeautifulSoup(ipomarket_html, "html.parser")
+    soup = BeautifulSoup(ipo360_html, "html.parser")
     target_table = None
 
-    # 1. Prefer the table immediately following the 'Mainboard IPOs' heading
-    for tag in soup.find_all(["h1", "h2", "h3", "h4", "h5"]):
-        heading_text = tag.get_text(" ", strip=True).lower()
-        if "mainboard" in heading_text and "sme" not in heading_text:
-            candidate = tag.find_next("table")
-            if candidate and "GMP" in candidate.get_text(" ").upper():
-                target_table = candidate
-                break
-
-    # 2. Fallback: first COMPANY + GMP table not under an SME heading
-    if not target_table:
-        for table in soup.find_all("table"):
-            header_el = table.find("thead") or table.find("tr")
-            if not header_el:
-                continue
-            hdr_text = header_el.get_text(" ", strip=True).upper()
-            if "GMP" in hdr_text and (
-                "COMPANY" in hdr_text or "NAME" in hdr_text
-            ):
-                prev_heading = table.find_previous(
-                    ["h1", "h2", "h3", "h4", "h5"]
-                )
-                if (
-                    prev_heading
-                    and "sme" in prev_heading.get_text(" ", strip=True).lower()
-                ):
-                    continue
-                target_table = table
-                break
+    for table in soup.find_all("table"):
+        header_el = table.find("thead") or table.find("tr")
+        if not header_el:
+            continue
+        hdr_text = header_el.get_text(" ", strip=True).upper()
+        if "GMP" in hdr_text and ("COMPANY" in hdr_text or "NAME" in hdr_text):
+            target_table = table
+            break
 
     if not target_table:
-        print("DEBUG: Could not locate Mainboard GMP table on ipomarket.in.")
+        print("DEBUG: Could not locate IPO Calendar table on ipo360.in.")
         return pd.DataFrame(columns=cols_out)
 
     thead = target_table.find("thead")
@@ -331,9 +349,13 @@ def parse_ipomarket_gmp_data(ipomarket_html: str) -> pd.DataFrame:
         (i for i, h in enumerate(header_cols) if "gmp" in h and "%" in h),
         -1,
     )
+    size_idx = next(
+        (i for i, h in enumerate(header_cols) if "size" in h),
+        -1,
+    )
 
     if gmp_idx == -1:
-        print(f"DEBUG: Missing GMP header on ipomarket.in: {header_cols}")
+        print(f"DEBUG: Missing GMP header on ipo360.in: {header_cols}")
         return pd.DataFrame(columns=cols_out)
 
     rows = (
@@ -348,7 +370,18 @@ def parse_ipomarket_gmp_data(ipomarket_html: str) -> pd.DataFrame:
         if len(cols) <= max(company_idx, gmp_idx):
             continue
 
-        ipo_name = _extract_ipomarket_company_name(cols[company_idx])
+        company_cell = cols[company_idx]
+        cell_upper = company_cell.get_text(" ", strip=True).upper()
+        has_sme = bool(re.search(r"\bSME\b", cell_upper))
+        has_mainboard = "MAINBOARD" in cell_upper or bool(
+            re.search(r"\bMB\b", cell_upper)
+        )
+
+        # Skip SME rows when Mainboard tag is absent
+        if has_sme and not has_mainboard:
+            continue
+
+        ipo_name = _extract_ipo360_company_name(company_cell)
         if not ipo_name:
             continue
 
@@ -361,11 +394,19 @@ def parse_ipomarket_gmp_data(ipomarket_html: str) -> pd.DataFrame:
         combined = f"{raw_gmp} ({raw_gmp_pct})" if raw_gmp_pct else raw_gmp
         gmp_val, gmp_pct = extract_gmp_data(combined, 0.0)
 
+        raw_size = (
+            cols[size_idx].get_text(" ", strip=True)
+            if size_idx != -1 and size_idx < len(cols)
+            else ""
+        )
+        issue_size = _clean_size_string(raw_size)
+
         data.append(
             {
                 "IPO": ipo_name,
                 "GMP": gmp_val,
                 "GMP Percentage": gmp_pct,
+                "Issue Size": issue_size,
             }
         )
 
@@ -565,8 +606,8 @@ def extract_price(price_str: str) -> float:
 
 
 def get_ipo_data() -> pd.DataFrame:
-    """Scrapes InvestorGain (IPO list, QIB/RII, subscription, dates) and merges GMP from ipomarket.in."""
-    ig_main_html, ig_sub_html, ipomarket_html = fetch_all_pages()
+    """Scrapes InvestorGain (IPO list, QIB/RII, subscription, dates) and merges GMP & Issue Size from ipo360.in."""
+    ig_main_html, ig_sub_html, ipo360_html = fetch_all_pages()
 
     soup = BeautifulSoup(ig_main_html, "html.parser")
     tables = soup.find_all("table")
@@ -577,13 +618,17 @@ def get_ipo_data() -> pd.DataFrame:
         if (
             "NAME" in table_text
             and "PRICE" in table_text
-            and ("OPEN" in table_text or "LISTING" in table_text or "GMP" in table_text)
+            and (
+                "OPEN" in table_text
+                or "LISTING" in table_text
+                or "GMP" in table_text
+            )
         ):
             target_table = table
             break
 
     if not target_table:
-        raise ValueError("Could not locate the IPO GMP table.")
+        raise ValueError("Could not locate the IPO table on InvestorGain.")
 
     headers = target_table.find("thead")
     if headers:
@@ -615,15 +660,15 @@ def get_ipo_data() -> pd.DataFrame:
         "price": next(
             (i for i, h in enumerate(header_cols) if "price" in h), -1
         ),
+        "size": next(
+            (i for i, h in enumerate(header_cols) if "size" in h), -1
+        ),
         "open": next((i for i, h in enumerate(header_cols) if "open" in h), -1),
         "close": next(
             (i for i, h in enumerate(header_cols) if "close" in h), -1
         ),
         "listing": next(
             (i for i, h in enumerate(header_cols) if "listing" in h), -1
-        ),
-        "updated": next(
-            (i for i, h in enumerate(header_cols) if "updated" in h), -1
         ),
     }
 
@@ -658,6 +703,9 @@ def get_ipo_data() -> pd.DataFrame:
             get_col_text(col_map["gmp"]) if col_map["gmp"] != -1 else "-"
         )
         gmp_value, gmp_pct = extract_gmp_data(raw_ig_gmp, issue_price)
+        ig_size = _clean_size_string(
+            get_col_text(col_map["size"]) if col_map["size"] != -1 else ""
+        )
 
         parsed_data.append(
             {
@@ -671,7 +719,7 @@ def get_ipo_data() -> pd.DataFrame:
                 "Listing Date": clean_date_string(
                     get_col_text(col_map["listing"])
                 ),
-                "Updated On": get_col_text(col_map["updated"]),
+                "Issue Size": ig_size,
             }
         )
 
@@ -679,28 +727,32 @@ def get_ipo_data() -> pd.DataFrame:
     if main_df.empty:
         return main_df
 
-    # Merge GMP and GMP Percentage from ipomarket.in
-    gmp_df = parse_ipomarket_gmp_data(ipomarket_html)
-    if not gmp_df.empty:
-        gmp_ipos = gmp_df["IPO"].astype(str).tolist()
+    # Merge GMP, GMP Percentage, and Issue Size from ipo360.in
+    ipo360_df = parse_ipo360_data(ipo360_html)
+    if not ipo360_df.empty:
+        ipo360_names = ipo360_df["IPO"].astype(str).tolist()
         for idx, row in main_df.iterrows():
-            matched_name = _match_ipo_name(str(row["IPO Name"]), gmp_ipos)
+            matched_name = _match_ipo_name(str(row["IPO Name"]), ipo360_names)
             if matched_name:
-                match_row = gmp_df[gmp_df["IPO"] == matched_name].iloc[0]
+                match_row = ipo360_df[ipo360_df["IPO"] == matched_name].iloc[0]
                 ext_gmp = match_row["GMP"]
                 ext_pct = match_row["GMP Percentage"]
+                ext_size = match_row["Issue Size"]
 
                 if pd.notna(ext_gmp):
                     main_df.at[idx, "GMP"] = float(ext_gmp)
-                    if pd.notna(ext_pct):
-                        main_df.at[idx, "GMP Percentage"] = float(ext_pct)
-                    elif row["Issue Price"] > 0:
+                    if row["Issue Price"] and row["Issue Price"] > 0:
                         main_df.at[idx, "GMP Percentage"] = round(
                             (float(ext_gmp) / float(row["Issue Price"])) * 100,
                             2,
                         )
+                    elif pd.notna(ext_pct):
+                        main_df.at[idx, "GMP Percentage"] = float(ext_pct)
                 elif pd.notna(ext_pct):
                     main_df.at[idx, "GMP Percentage"] = float(ext_pct)
+
+                if ext_size and ext_size != "N/A":
+                    main_df.at[idx, "Issue Size"] = ext_size
 
     # Merge QIB and Retail (RII) data from InvestorGain Subscription page
     sub_df = parse_investorgain_subscription_data(ig_sub_html)
@@ -736,7 +788,7 @@ def get_ipo_data() -> pd.DataFrame:
         "Open Date",
         "Close Date",
         "Listing Date",
-        "Updated On",
+        "Issue Size",
     ]
     main_df = main_df[[c for c in col_order if c in main_df.columns]]
     return main_df
