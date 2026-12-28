@@ -8,4 +8,4 @@ REQUEST_TIMEOUT = 30  # Increased for Selenium browser loading
 MAX_RETRIES = 3
 
 # Application Defaults
-GMP_THRESHOLD_DEFAULT = 15.0
+GMP_THRESHOLD_DEFAULT = 0.0
